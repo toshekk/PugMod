@@ -11,8 +11,46 @@ void CPugPause::ServerActivate()
 	this->m_Team = UNASSIGNED;
 }
 
+void CPugPause::ResetMatch()
+{
+    m_TacUsed[TERRORIST] = m_TacUsed[CT] = 0;
+    m_State = PUG_PAUSE_NONE;
+    m_Type = m_Duration = 0;
+    gPugTask.Remove(E_TASK::PAUSE_MATCH);
+}
+
+void CPugPause::SwapTeams()
+{
+    std::swap(m_TacUsed[TERRORIST], m_TacUsed[CT]);
+    m_State = PUG_PAUSE_NONE;
+    m_Type = m_Duration = 0;
+}
+
+void CPugPause::Request(CBasePlayer* Player, bool Tactical)
+{
+    auto Team = Player->m_iTeam;
+    auto State = gPugMod.GetState();
+    if ((Team != CT && Team != TERRORIST) || !g_pGameRules || !CSGameRules()->m_bGameStarted ||
+        (State != STATE_FIRST_HALF && State != STATE_SECOND_HALF && State != STATE_OVERTIME)) return;
+    if (m_State != PUG_PAUSE_NONE) {
+        gPugUtil.PrintColor(Player->edict(), E_PRINT_TEAM::DEFAULT, "^4[%s]^1 A timeout is already pending or active.", gPugCvar.m_Tag->string);
+        return;
+    }
+    if (Tactical && m_TacUsed[Team] >= 4) {
+        gPugUtil.PrintColor(Player->edict(), E_PRINT_TEAM::DEFAULT, "^4[%s]^1 No tactical timeouts remaining.", gPugCvar.m_Tag->string);
+        return;
+    }
+    m_Type = Tactical ? 1 : 2;
+    m_Duration = Tactical ? 30 : 120;
+    m_Team = Team;
+    m_State = PUG_PAUSE_PAUSE;
+    gPugUtil.PrintColor(nullptr, E_PRINT_TEAM::DEFAULT, "^4[%s]^1 %s requested a %s timeout for the next round.", gPugCvar.m_Tag->string, g_Pug_TeamName[Team], Tactical ? "tactical" : "technical");
+}
+
 void CPugPause::Init(CBasePlayer* Player)
 {
+	if (m_State != PUG_PAUSE_NONE) return;
+	m_Type = m_Duration = 0;
 	if (gPugAdmin.CheckAccess(Player, ADMIN_LEVEL_B))
 	{
 		if (gPugCvar.m_PauseTimeout->value > 0.0f)
@@ -41,6 +79,8 @@ void CPugPause::Init(CBasePlayer* Player)
 
 void CPugPause::Init(TeamName Team)
 {
+	if (m_State != PUG_PAUSE_NONE) return;
+	m_Type = m_Duration = 0;
 	if (Team == TERRORIST || Team == CT)
 	{
 		if (gPugCvar.m_PauseTimeout->value > 0.0f)
@@ -71,9 +111,10 @@ void CPugPause::RestartRound()
 
 			this->m_BuyTime = gPugCvar.m_MpBuyTime->value;
 
-			auto PauseTime = static_cast<int>(gPugCvar.m_PauseTimeout->value);
+			auto PauseTime = m_Duration > 0 ? m_Duration : static_cast<int>(gPugCvar.m_PauseTimeout->value);
+			if (m_Type == 1) ++m_TacUsed[m_Team];
 
-			g_engfuncs.pfnCvar_DirectSet(gPugCvar.m_MpBuyTime, std::to_string(PauseTime).c_str());
+			g_engfuncs.pfnCvar_DirectSet(gPugCvar.m_MpBuyTime, std::to_string(PauseTime / 60.0f).c_str());
 
 			this->SetRoundTime(PauseTime + 1, true);
 
@@ -118,7 +159,7 @@ void CPugPause::Timer(int PauseTime)
 		{
 			char szTime[256] = { 0 };
 
-			strftime(szTime, sizeof(szTime), _T("MATCH IS PAUSED %M:%S^nWAITING TO CONTINUE"), localtime(&RemainTime));
+			strftime(szTime, sizeof(szTime), m_Type == 1 ? "TACTICAL TIMEOUT %M:%S\nWAITING TO CONTINUE" : m_Type == 2 ? "TECHNICAL TIMEOUT %M:%S\nWAITING TO CONTINUE" : _T("MATCH IS PAUSED %M:%S^nWAITING TO CONTINUE"), localtime(&RemainTime));
             
 			gPugUtil.SendHud(nullptr, g_Pause_HudParam1, szTime);
 		}
@@ -141,9 +182,9 @@ void CPugPause::Timer(int PauseTime)
 
 			if (gPugUtil.IsNetClient(pEntity))
 			{
-				gPugUtil.ScreenShake(pEntity, 2.0f, 2.0f, 2.0f);
 
-				gPugUtil.ScreenFade(pEntity, 2.0f, 2.0f, 0x0002, 0, 0, 200, 100);
+
+
 
 				if (gPugCvar.m_SoundEnable->value != 0.0f)
 				{

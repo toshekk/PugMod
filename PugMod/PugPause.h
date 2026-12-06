@@ -11,6 +11,9 @@ class CPugPause
 {
 public:
 	void ServerActivate();
+	void Request(CBasePlayer* Player, bool Tactical);
+	void ResetMatch();
+	void SwapTeams();
 	void Init(CBasePlayer* Player);
 	void Init(TeamName Team);
 	void RestartRound();
@@ -18,6 +21,9 @@ public:
 	void SetRoundTime(int Time, bool FreezePeriod);
 
 private:
+	int m_TacUsed[4] = {};
+	int m_Type = 0;
+	int m_Duration = 0;
 	int m_State = PUG_PAUSE_NONE;
 	float m_BuyTime = 0.0f;
 	TeamName m_Team = UNASSIGNED;

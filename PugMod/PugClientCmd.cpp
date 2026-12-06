@@ -155,6 +155,12 @@ bool CPugClientCmd::Command(edict_t *pEntity)
 								switch (pCmd->Index)
 								{
 									// Players
+									case CMD_TAC:
+										gPugPause.Request(Player, true);
+										return true;
+									case CMD_TECH:
+										gPugPause.Request(Player, false);
+										return true;
 									case CMD_STATUS:
 									{
 										gPugMod.Status(Player);

@@ -19,6 +19,8 @@ enum E_CLIENT_CMD_ID
 	CMD_SUM,
 	CMD_STATS,
 	CMD_VOTE_MENU,
+	CMD_TAC,
+	CMD_TECH,
 	//
 	// Admins
 	CMD_HELP_ADMIN = 100,

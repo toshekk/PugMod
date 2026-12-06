@@ -166,6 +166,7 @@ int CPugMod::SetState(int State)
 		}
 		case STATE_FIRST_HALF:
 		{
+			gPugPause.ResetMatch();
 			this->m_Score = {};
 			this->m_ScoreOT = {};
 			this->m_Point = {};
@@ -187,6 +188,7 @@ int CPugMod::SetState(int State)
 		case STATE_HALFTIME:
 		{
 			this->SwapTeams();
+			gPugPause.SwapTeams();
 
 			auto Players = gPugUtil.GetPlayers();
 
