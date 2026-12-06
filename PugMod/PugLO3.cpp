@@ -12,9 +12,6 @@ void CPugLO3::Init(int Restart)
 
 			for (auto const & Player : Players)
 			{
-				gPugUtil.ScreenShake(Player->edict(), 2.0f, 2.0f, 2.0f);
-
-				gPugUtil.ScreenFade(Player->edict(), 2.0f, 2.0f, 0x0002, RANDOM_LONG(0, 255), RANDOM_LONG(0, 255), RANDOM_LONG(0, 255), 100);
 
 				if (gPugCvar.m_SoundEnable->value != 0.0f)
 				{
