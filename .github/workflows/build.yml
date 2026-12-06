@@ -13,7 +13,7 @@
 #    docker run --name build-container -d -e GITHUB_REPOSITORY -v ...
 #
 name: Action Build System
-on: [push]
+on: [push, workflow_dispatch]
 env:
   CONTAINER: ubuntu:18.04
 
