@@ -1,0 +1,2 @@
+pug_add_clcmd "16" ".tac" "z"
+pug_add_clcmd "17" ".tech" "z"
