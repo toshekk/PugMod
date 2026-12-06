@@ -409,7 +409,7 @@ void CPugMod::GetIntoGame(CBasePlayer *Player)
 			{
 				if (Player->m_iLastAccount < 1)
 				{
-					gPugUtil.PrintColor(Player->edict(), E_PRINT_TEAM::DEFAULT, _T("^4[%s]^1 %s Build %s (^3%s^1)"), gPugCvar.m_Tag->string, Plugin_info.name, Plugin_info.date, Plugin_info.author);
+					gPugUtil.PrintColor(Player->edict(), E_PRINT_TEAM::DEFAULT, _T("^4[%s]^1 %s"), gPugCvar.m_Tag->string, Plugin_info.name);
 					gPugUtil.PrintColor(Player->edict(), E_PRINT_TEAM::DEFAULT, _T("^4[%s]^1 Type ^3%shelp^1 for command list."), gPugCvar.m_Tag->string, gPugCvar.m_CmdPrefixPlayer->string);
 				}
 			}
