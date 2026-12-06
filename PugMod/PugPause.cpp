@@ -50,6 +50,10 @@ void CPugPause::Request(CBasePlayer* Player, bool Tactical)
     m_Duration = Tactical ? 30 : 0;
     m_Team = Team;
     m_State = PUG_PAUSE_PAUSE;
+    if (CSGameRules()->m_bFreezePeriod) {
+        RestartRound();
+        return;
+    }
     if (Tactical)
         gPugUtil.PrintColor(nullptr, E_PRINT_TEAM::DEFAULT, "^4[%s]^1 %s requested a tactical timeout for the next round (%d/4 used when started).", gPugCvar.m_Tag->string, g_Pug_TeamName[Team], m_TacUsed[Team] + 1);
     else
