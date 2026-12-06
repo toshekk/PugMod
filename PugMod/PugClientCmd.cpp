@@ -155,6 +155,9 @@ bool CPugClientCmd::Command(edict_t *pEntity)
 								switch (pCmd->Index)
 								{
 									// Players
+									case CMD_UNPAUSE:
+										gPugPause.Unpause(Player);
+										return true;
 									case CMD_TAC:
 										gPugPause.Request(Player, true);
 										return true;

@@ -13,6 +13,8 @@ public:
 	void ServerActivate();
 	void Request(CBasePlayer* Player, bool Tactical);
 	void ResetMatch();
+	void Unpause(CBasePlayer* Player);
+	void Resume();
 	void SwapTeams();
 	void Init(CBasePlayer* Player);
 	void Init(TeamName Team);
