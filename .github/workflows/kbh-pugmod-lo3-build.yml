@@ -1,0 +1,243 @@
+name: KBH PugMod LO3 Text Update
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/kbh-pugmod-lo3-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux 32-bit (original KBH)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact original KBH PugMod
+        uses: actions/checkout@v4
+        with:
+          repository: toshekk/PugMod
+          ref: d604849b5dc0ad96978d135c12d5443837362e11
+          path: pug
+          persist-credentials: false
+
+      - name: Change only the first LO3 chat message
+        shell: bash
+        run: |
+          python3 - <<'PY_PATCH'
+          from pathlib import Path
+          import sys
+
+          def patch_lo3(root):
+              path = root / "PugMod/PugLO3.h"
+              data = path.read_bytes()
+              # Both entries are identical in the original; only the last is shown first.
+              old = b'^3Live in three restarts!'
+              new = b'^3Live after three restarts!'
+              if data.count(old) != 2:
+                  raise RuntimeError("Unexpected LO3 source: expected exactly two messages")
+              before, sep, after = data.rpartition(old)
+              path.write_bytes(before + new + after)
+
+          patch_lo3(Path("pug"))
+          PY_PATCH
+          git -C pug -c core.whitespace=cr-at-eol diff --check
+          git -C pug diff -- PugMod/PugLO3.h
+
+      - name: Build original Linux 32-bit plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/pug:/desktop" ubuntu:18.04 bash -c '
+            set -e
+            dpkg --add-architecture i386
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -qq -y build-essential gcc-multilib g++-multilib libgcc1:i386 libcurl4-openssl-dev:i386 zlib1g-dev:i386 libssl-dev:i386
+            cd /desktop/PugMod
+            mkdir -p Release
+            make linux
+          '
+          mkdir -p publish/linux
+          cp pug/PugMod/Release/pugmod_mm.so publish/linux/
+          file publish/linux/pugmod_mm.so
+          grep -aFq 'Live after three restarts!' publish/linux/pugmod_mm.so
+          grep -aFq 'Live in three restarts!' publish/linux/pugmod_mm.so
+          sha256sum publish/linux/pugmod_mm.so
+
+      - name: Downloadable Linux plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBH-PugMod-LO3-Linux32
+          path: publish/linux
+          if-no-files-found: error
+
+  windows:
+    name: Windows 32-bit (LAN plus buytime fix)
+    runs-on: windows-2025
+    steps:
+      - name: Checkout the exact original KBH PugMod
+        uses: actions/checkout@v4
+        with:
+          repository: toshekk/PugMod
+          ref: d604849b5dc0ad96978d135c12d5443837362e11
+          path: pug
+          persist-credentials: false
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Apply previous KBH Windows v3 changes plus the LO3 text
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $patch = @'
+          from pathlib import Path
+          import sys
+
+          def patch_lo3(root):
+              path = root / "PugMod/PugLO3.h"
+              data = path.read_bytes()
+              # Both entries are identical in the original; only the last is shown first.
+              old = b'^3Live in three restarts!'
+              new = b'^3Live after three restarts!'
+              if data.count(old) != 2:
+                  raise RuntimeError("Unexpected LO3 source: expected exactly two messages")
+              before, sep, after = data.rpartition(old)
+              path.write_bytes(before + new + after)
+
+          def edit(path, old, new):
+              path = Path(path)
+              data = path.read_bytes()
+              crlf = b"\r\n" in data
+              text = data.decode("utf-8").replace("\r\n", "\n")
+              if text.count(old) != 1:
+                  raise RuntimeError(f"{path}: expected exactly one matching source block")
+              text = text.replace(old, new, 1)
+              if crlf:
+                  text = text.replace("\n", "\r\n")
+              path.write_bytes(text.encode("utf-8"))
+
+          def patch_pug(root):
+              p = root / "PugMod"
+              edit(p / "PugAdmin.h", "private:\n\tstd::map<std::string, P_ADMIN>", "private:\n\tint EffectiveFlags(int EntityIndex);\n\tstd::map<std::string, P_ADMIN>")
+              edit(p / "PugAdmin.cpp", """int CPugAdmin::Access(int EntityIndex, int Level)
+          {
+          	if (Level == ADMIN_ALL)
+          	{
+          		return 1;
+          	}
+
+          	auto Flag = this->m_Flag.find(EntityIndex);
+
+          	if (Flag != this->m_Flag.end())
+          	{
+          		return (Flag->second & Level);
+          	}
+
+          	return 0;
+          }""", """// The wildcard is opt-in and active only while the server is in LAN mode.
+          int CPugAdmin::EffectiveFlags(int EntityIndex)
+          {
+          	auto Flag = this->m_Flag.find(EntityIndex);
+          	if (Flag == this->m_Flag.end())
+          		return ADMIN_ALL;
+
+          	int flags = Flag->second;
+          	if (CVAR_GET_FLOAT("sv_lan") != 0.0f)
+          	{
+          		auto Lan = this->m_Data.find("*");
+          		if (Lan != this->m_Data.end())
+          			flags |= this->ReadFlags(Lan->second.Flag.c_str());
+          	}
+          	return flags;
+          }
+
+          int CPugAdmin::Access(int EntityIndex, int Level)
+          {
+          	if (Level == ADMIN_ALL)
+          		return 1;
+
+          	return (this->EffectiveFlags(EntityIndex) & Level);
+          }""")
+              edit(p / "PugAdmin.cpp", """bool CPugAdmin::IsAdmin(int EntityIndex)
+          {
+          	auto Flag = this->m_Flag.find(EntityIndex);
+
+          	if (Flag != this->m_Flag.end())
+          	{
+          		// Any flag counts as admin, except the default "z" (ADMIN_USER) alone
+          		if (Flag->second > ADMIN_ALL)
+          		{
+          			return (Flag->second != ADMIN_USER);
+          		}
+          	}
+
+          	return false;
+          }""", """bool CPugAdmin::IsAdmin(int EntityIndex)
+          {
+          	// Any actual privilege, not the default user flag, is an admin.
+          	return (this->EffectiveFlags(EntityIndex) & ~ADMIN_USER) != ADMIN_ALL;
+          }""")
+              # Preserve the exact pre-timeout buytime and use a decimal point on all locales.
+              edit(p / "PugPause.h", "float m_BuyTime = 0.0f;", "std::string m_BuyTime;")
+              edit(p / "PugPause.cpp", '#include "precompiled.h"\n', """#include "precompiled.h"
+          #include <iomanip>
+          #include <locale>
+          #include <sstream>
+
+          static std::string FormatBuyTimeMinutes(float minutes)
+          {
+              std::ostringstream value;
+              value.imbue(std::locale::classic());
+              value << std::fixed << std::setprecision(6) << minutes;
+              return value.str();
+          }
+          """)
+              edit(p / "PugPause.cpp", "\n\tthis->m_BuyTime = 0.0f;", "\n\tthis->m_BuyTime.clear();")
+              edit(p / "PugPause.cpp", "\n\t\tthis->m_BuyTime = 0.0f;", "\n\t\tthis->m_BuyTime.clear();")
+              edit(p / "PugPause.cpp", "this->m_BuyTime = gPugCvar.m_MpBuyTime->value;",
+                   'this->m_BuyTime = gPugCvar.m_MpBuyTime->string ? gPugCvar.m_MpBuyTime->string : "0";')
+              edit(p / "PugPause.cpp", "std::to_string(PauseTime / 60.0f).c_str()",
+                   "FormatBuyTimeMinutes(PauseTime / 60.0f).c_str()")
+              edit(p / "PugPause.cpp",
+                   "    g_engfuncs.pfnCvar_DirectSet(gPugCvar.m_MpBuyTime, std::to_string(m_BuyTime).c_str());",
+                   """    if (!m_BuyTime.empty()) {
+                  g_engfuncs.pfnCvar_DirectSet(gPugCvar.m_MpBuyTime, m_BuyTime.c_str());
+                  m_BuyTime.clear();
+              }""")
+              # Disable the upstream developer-local post-build deployment script.
+              edit(p / "PostBuild.ps1", (p / "PostBuild.ps1").read_text(encoding="utf-8"), "# KBH: CI only builds the DLL, never deploys to a live server.\nexit 0\n")
+              # Make the example opt-in; installation guide uses existing config.
+              with (root / "cstrike/addons/pugmod/cfg/adminlist.cfg").open("a", encoding="utf-8") as f:
+                  f.write('\n// KBH: wildcard applies only with sv_lan 1. Uncomment to enable match admins.\n// pug_add_admin "*" "LAN Players" "mnou"\n')
+
+          root = Path("pug")
+          patch_pug(root)
+          patch_lo3(root)
+          '@
+          [System.IO.File]::WriteAllText("$PWD/patch_windows.py", $patch, [System.Text.UTF8Encoding]::new($false))
+          python patch_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C pug -c core.whitespace=cr-at-eol diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C pug diff -- PugMod/PugLO3.h
+
+      - name: Build PugMod Win32
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          msbuild pug/PugMod/PugMod.vcxproj /t:Build /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force publish/windows | Out-Null
+          Copy-Item pug/PugMod/Release/pugmod_mm.dll publish/windows/
+          python -c "from pathlib import Path; data=Path('publish/windows/pugmod_mm.dll').read_bytes(); assert b'Live after three restarts!' in data; assert b'Live in three restarts!' in data"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash publish/windows/pugmod_mm.dll -Algorithm SHA256
+
+      - name: Downloadable Windows plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBH-PugMod-LO3-Win32
+          path: publish/windows
+          if-no-files-found: error
