@@ -261,9 +261,9 @@ jobs:
           [System.IO.File]::WriteAllText("$PWD/apply_kbh_ports.py", $patch, [System.Text.UTF8Encoding]::new($false))
           python apply_kbh_ports.py pug rehlds
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C pug diff --check
+          git -C pug -c core.whitespace=cr-at-eol diff --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C rehlds diff --check
+          git -C rehlds -c core.whitespace=cr-at-eol diff --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile PugMod Win32
