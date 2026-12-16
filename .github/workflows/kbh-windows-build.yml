@@ -44,7 +44,7 @@ jobs:
           """Apply KBH LAN and Windows pacing changes to pinned upstream source trees."""
           import sys
           from pathlib import Path
-          
+
           def edit(path, old, new):
               path = Path(path)
               data = path.read_bytes()
@@ -56,7 +56,7 @@ jobs:
               if crlf:
                   text = text.replace("\n", "\r\n")
               path.write_bytes(text.encode("utf-8"))
-          
+
           def patch_pug(root):
               p = root / "PugMod"
               edit(p / "PugAdmin.h", "private:\n\tstd::map<std::string, P_ADMIN>", "private:\n\tint EffectiveFlags(int EntityIndex);\n\tstd::map<std::string, P_ADMIN>")
@@ -66,14 +66,14 @@ jobs:
           	{
           		return 1;
           	}
-          
+
           	auto Flag = this->m_Flag.find(EntityIndex);
-          
+
           	if (Flag != this->m_Flag.end())
           	{
           		return (Flag->second & Level);
           	}
-          
+
           	return 0;
           }""", """// The wildcard is opt-in and active only while the server is in LAN mode.
           int CPugAdmin::EffectiveFlags(int EntityIndex)
@@ -81,7 +81,7 @@ jobs:
           	auto Flag = this->m_Flag.find(EntityIndex);
           	if (Flag == this->m_Flag.end())
           		return ADMIN_ALL;
-          
+
           	int flags = Flag->second;
           	if (CVAR_GET_FLOAT("sv_lan") != 0.0f)
           	{
@@ -91,18 +91,18 @@ jobs:
           	}
           	return flags;
           }
-          
+
           int CPugAdmin::Access(int EntityIndex, int Level)
           {
           	if (Level == ADMIN_ALL)
           		return 1;
-          
+
           	return (this->EffectiveFlags(EntityIndex) & Level);
           }""")
               edit(p / "PugAdmin.cpp", """bool CPugAdmin::IsAdmin(int EntityIndex)
           {
           	auto Flag = this->m_Flag.find(EntityIndex);
-          
+
           	if (Flag != this->m_Flag.end())
           	{
           		// Any flag counts as admin, except the default "z" (ADMIN_USER) alone
@@ -111,19 +111,46 @@ jobs:
           			return (Flag->second != ADMIN_USER);
           		}
           	}
-          
+
           	return false;
           }""", """bool CPugAdmin::IsAdmin(int EntityIndex)
           {
           	// Any actual privilege, not the default user flag, is an admin.
           	return (this->EffectiveFlags(EntityIndex) & ~ADMIN_USER) != ADMIN_ALL;
           }""")
+              # Preserve the exact pre-timeout buytime and use a decimal point on all locales.
+              edit(p / "PugPause.h", "float m_BuyTime = 0.0f;", "std::string m_BuyTime;")
+              edit(p / "PugPause.cpp", '#include "precompiled.h"\n', """#include "precompiled.h"
+          #include <iomanip>
+          #include <locale>
+          #include <sstream>
+
+          static std::string FormatBuyTimeMinutes(float minutes)
+          {
+              std::ostringstream value;
+              value.imbue(std::locale::classic());
+              value << std::fixed << std::setprecision(6) << minutes;
+              return value.str();
+          }
+          """)
+              edit(p / "PugPause.cpp", "\n\tthis->m_BuyTime = 0.0f;", "\n\tthis->m_BuyTime.clear();")
+              edit(p / "PugPause.cpp", "\n\t\tthis->m_BuyTime = 0.0f;", "\n\t\tthis->m_BuyTime.clear();")
+              edit(p / "PugPause.cpp", "this->m_BuyTime = gPugCvar.m_MpBuyTime->value;",
+                   'this->m_BuyTime = gPugCvar.m_MpBuyTime->string ? gPugCvar.m_MpBuyTime->string : "0";')
+              edit(p / "PugPause.cpp", "std::to_string(PauseTime / 60.0f).c_str()",
+                   "FormatBuyTimeMinutes(PauseTime / 60.0f).c_str()")
+              edit(p / "PugPause.cpp",
+                   "    g_engfuncs.pfnCvar_DirectSet(gPugCvar.m_MpBuyTime, std::to_string(m_BuyTime).c_str());",
+                   """    if (!m_BuyTime.empty()) {
+                  g_engfuncs.pfnCvar_DirectSet(gPugCvar.m_MpBuyTime, m_BuyTime.c_str());
+                  m_BuyTime.clear();
+              }""")
               # Disable the upstream developer-local post-build deployment script.
               edit(p / "PostBuild.ps1", (p / "PostBuild.ps1").read_text(encoding="utf-8"), "# KBH: CI only builds the DLL, never deploys to a live server.\nexit 0\n")
               # Make the example opt-in; installation guide uses existing config.
               with (root / "cstrike/addons/pugmod/cfg/adminlist.cfg").open("a", encoding="utf-8") as f:
                   f.write('\n// KBH: wildcard applies only with sv_lan 1. Uncomment to enable match admins.\n// pug_add_admin "*" "LAN Players" "mnou"\n')
-          
+
           def patch_rehlds(root):
               p = root / "rehlds"
               path = p / "public/rehlds/kbh_windows_frame_wait.h"
@@ -133,7 +160,7 @@ jobs:
           #pragma once
           #ifdef _WIN32
           #include <windows.h>
-          
+
           class CKbhWindowsFrameWait
           {
               HANDLE timer;
@@ -150,21 +177,21 @@ jobs:
                   if (!timer)
                       timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
               }
-          
+
               ~CKbhWindowsFrameWait()
               {
                   if (timer)
                       CloseHandle(timer);
               }
-          
+
               CKbhWindowsFrameWait(const CKbhWindowsFrameWait&) = delete;
               CKbhWindowsFrameWait& operator=(const CKbhWindowsFrameWait&) = delete;
-          
+
               void Wait(int usec)
               {
                   if (usec <= 0)
                       return;
-          
+
                   if (timer)
                   {
                       LARGE_INTEGER due;
@@ -173,7 +200,7 @@ jobs:
                           WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0)
                           return;
                   }
-          
+
                   // Compatibility fallback. Avoid busy loops on older Windows.
                   ::Sleep(static_cast<DWORD>((usec + 999) / 1000));
               }
@@ -190,13 +217,13 @@ jobs:
           static FrameSleepTime_t g_KbhFrameSleepTime = nullptr;
           typedef int (*KbhNetSleepFn)();
           static KbhNetSleepFn g_KbhNetSleep = nullptr;
-          
+
           static void *KbhFindExport(const char *name, const char *decorated)
           {
               void *result = Sys_GetProcAddress(g_pEngineModule, name);
               return result ? result : Sys_GetProcAddress(g_pEngineModule, decorated);
           }
-          
+
           void Sys_SleepUntilNextFrame()
           {
               // Match Linux pingboost 3: engine computes the deadline and waits.
@@ -205,19 +232,19 @@ jobs:
                   g_KbhNetSleep();
                   return;
               }
-          
+
               // Same fallback and deadline semantics as the Linux launcher.
               int usec = g_KbhFrameSleepTime ? g_KbhFrameSleepTime() : -1;
               if (usec == 0)
                   return;
               if (usec < 0)
                   usec = 1000;
-          
+
               static CKbhWindowsFrameWait wait;
               wait.Wait(usec);
           }
           #endif
-          
+
           void Sys_InitPingboost()
           {
           #ifdef LAUNCHER_FIXES
@@ -237,7 +264,7 @@ jobs:
               edit(p / "engine/net_ws.cpp", """	struct timeval tv;
           	tv.tv_sec = 0;
           	tv.tv_usec = usec; // at most 100 ms
-          
+
           	return select(0, NULL, NULL, NULL, &tv);""", """#ifdef _WIN32
           	// Winsock select cannot wait with all three socket sets empty.
           	static CKbhWindowsFrameWait wait;
@@ -247,16 +274,16 @@ jobs:
           	struct timeval tv;
           	tv.tv_sec = 0;
           	tv.tv_usec = usec; // at most 100 ms
-          
+
           	return select(0, NULL, NULL, NULL, &tv);
           #endif""")
-          
+
           if __name__ == "__main__":
               if len(sys.argv) != 3:
                   raise SystemExit("usage: apply_kbh_ports.py <PugMod source> <ReHLDS source>")
               patch_pug(Path(sys.argv[1]))
               patch_rehlds(Path(sys.argv[2]))
-              print("KBH LAN flags and Win32 frame pacing patches applied.")
+              print("KBH LAN flags, pause buytime fix and Win32 frame pacing patches applied.")
           '@
           [System.IO.File]::WriteAllText("$PWD/apply_kbh_ports.py", $patch, [System.Text.UTF8Encoding]::new($false))
           python apply_kbh_ports.py pug rehlds
