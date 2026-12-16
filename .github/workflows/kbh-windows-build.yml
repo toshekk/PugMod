@@ -1,0 +1,337 @@
+name: KBH Windows LAN + Frame Pacing
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/kbh-windows-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  win32:
+    name: Build KBH Win32
+    runs-on: windows-2025
+    steps:
+      - name: Checkout the exact original KBH PugMod
+        uses: actions/checkout@v4
+        with:
+          repository: toshekk/PugMod
+          ref: d604849b5dc0ad96978d135c12d5443837362e11
+          path: pug
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout the exact Linux frame pacing source
+        uses: actions/checkout@v4
+        with:
+          repository: bharatautomix/ReHLDS
+          ref: 7ff938862c342ec77a3a1b58cabfe4a9af51ef53
+          path: rehlds
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Apply KBH changes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $patch = @'
+          #!/usr/bin/env python3
+          """Apply KBH LAN and Windows pacing changes to pinned upstream source trees."""
+          import sys
+          from pathlib import Path
+          
+          def edit(path, old, new):
+              path = Path(path)
+              data = path.read_bytes()
+              crlf = b"\r\n" in data
+              text = data.decode("utf-8").replace("\r\n", "\n")
+              if text.count(old) != 1:
+                  raise RuntimeError(f"{path}: expected exactly one matching source block")
+              text = text.replace(old, new, 1)
+              if crlf:
+                  text = text.replace("\n", "\r\n")
+              path.write_bytes(text.encode("utf-8"))
+          
+          def patch_pug(root):
+              p = root / "PugMod"
+              edit(p / "PugAdmin.h", "private:\n\tstd::map<std::string, P_ADMIN>", "private:\n\tint EffectiveFlags(int EntityIndex);\n\tstd::map<std::string, P_ADMIN>")
+              edit(p / "PugAdmin.cpp", """int CPugAdmin::Access(int EntityIndex, int Level)
+          {
+          	if (Level == ADMIN_ALL)
+          	{
+          		return 1;
+          	}
+          
+          	auto Flag = this->m_Flag.find(EntityIndex);
+          
+          	if (Flag != this->m_Flag.end())
+          	{
+          		return (Flag->second & Level);
+          	}
+          
+          	return 0;
+          }""", """// The wildcard is opt-in and active only while the server is in LAN mode.
+          int CPugAdmin::EffectiveFlags(int EntityIndex)
+          {
+          	auto Flag = this->m_Flag.find(EntityIndex);
+          	if (Flag == this->m_Flag.end())
+          		return ADMIN_ALL;
+          
+          	int flags = Flag->second;
+          	if (CVAR_GET_FLOAT("sv_lan") != 0.0f)
+          	{
+          		auto Lan = this->m_Data.find("*");
+          		if (Lan != this->m_Data.end())
+          			flags |= this->ReadFlags(Lan->second.Flag.c_str());
+          	}
+          	return flags;
+          }
+          
+          int CPugAdmin::Access(int EntityIndex, int Level)
+          {
+          	if (Level == ADMIN_ALL)
+          		return 1;
+          
+          	return (this->EffectiveFlags(EntityIndex) & Level);
+          }""")
+              edit(p / "PugAdmin.cpp", """bool CPugAdmin::IsAdmin(int EntityIndex)
+          {
+          	auto Flag = this->m_Flag.find(EntityIndex);
+          
+          	if (Flag != this->m_Flag.end())
+          	{
+          		// Any flag counts as admin, except the default "z" (ADMIN_USER) alone
+          		if (Flag->second > ADMIN_ALL)
+          		{
+          			return (Flag->second != ADMIN_USER);
+          		}
+          	}
+          
+          	return false;
+          }""", """bool CPugAdmin::IsAdmin(int EntityIndex)
+          {
+          	// Any actual privilege, not the default user flag, is an admin.
+          	return (this->EffectiveFlags(EntityIndex) & ~ADMIN_USER) != ADMIN_ALL;
+          }""")
+              # Disable the upstream developer-local post-build deployment script.
+              edit(p / "PostBuild.ps1", (p / "PostBuild.ps1").read_text(encoding="utf-8"), "# KBH: CI only builds the DLL, never deploys to a live server.\nexit 0\n")
+              # Make the example opt-in; installation guide uses existing config.
+              with (root / "cstrike/addons/pugmod/cfg/adminlist.cfg").open("a", encoding="utf-8") as f:
+                  f.write('\n// KBH: wildcard applies only with sv_lan 1. Uncomment to enable match admins.\n// pug_add_admin "*" "LAN Players" "mnou"\n')
+          
+          def patch_rehlds(root):
+              p = root / "rehlds"
+              path = p / "public/rehlds/kbh_windows_frame_wait.h"
+              path.write_text(r"""// KBH Windows port of ReHLDS frame pacing, part of ReHLDS (same license).
+          // The engine's scheduling algorithm remains unchanged from 7ff9388.
+          // Win32 requires a timer rather than select() with an empty socket set.
+          #pragma once
+          #ifdef _WIN32
+          #include <windows.h>
+          
+          class CKbhWindowsFrameWait
+          {
+              HANDLE timer;
+          public:
+              CKbhWindowsFrameWait() : timer(nullptr)
+              {
+                  typedef HANDLE (WINAPI *CreateExFn)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+                  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+                  CreateExFn createEx = kernel ? reinterpret_cast<CreateExFn>(
+                      GetProcAddress(kernel, "CreateWaitableTimerExW")) : nullptr;
+                  // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+).
+                  if (createEx)
+                      timer = createEx(nullptr, nullptr, 0x00000002, TIMER_MODIFY_STATE | SYNCHRONIZE);
+                  if (!timer)
+                      timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+              }
+          
+              ~CKbhWindowsFrameWait()
+              {
+                  if (timer)
+                      CloseHandle(timer);
+              }
+          
+              CKbhWindowsFrameWait(const CKbhWindowsFrameWait&) = delete;
+              CKbhWindowsFrameWait& operator=(const CKbhWindowsFrameWait&) = delete;
+          
+              void Wait(int usec)
+              {
+                  if (usec <= 0)
+                      return;
+          
+                  if (timer)
+                  {
+                      LARGE_INTEGER due;
+                      due.QuadPart = -static_cast<LONGLONG>(usec) * 10LL;
+                      if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) &&
+                          WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0)
+                          return;
+                  }
+          
+                  // Compatibility fallback. Avoid busy loops on older Windows.
+                  ::Sleep(static_cast<DWORD>((usec + 999) / 1000));
+              }
+          };
+          #endif
+          """, encoding="utf-8")
+              edit(p / "dedicated/src/dedicated.h", "#if defined(LAUNCHER_FIXES) && !defined(_WIN32)\nvoid Sys_SleepUntilNextFrame();", "#ifdef LAUNCHER_FIXES\nvoid Sys_SleepUntilNextFrame();")
+              edit(p / "dedicated/src/sys_ded.cpp", "#if defined(LAUNCHER_FIXES) && !defined(_WIN32)\n\t\t// Sleep until the next server frame is due", "#ifdef LAUNCHER_FIXES\n\t\t// Sleep until the next server frame is due")
+              edit(p / "dedicated/src/sys_window.cpp", '#include "precompiled.h"', '#include "precompiled.h"\n#ifdef LAUNCHER_FIXES\n#include "rehlds/kbh_windows_frame_wait.h"\n#endif')
+              edit(p / "dedicated/src/sys_window.cpp", """void Sys_InitPingboost()
+          {
+          	;
+          }""", """#ifdef LAUNCHER_FIXES
+          static FrameSleepTime_t g_KbhFrameSleepTime = nullptr;
+          typedef int (*KbhNetSleepFn)();
+          static KbhNetSleepFn g_KbhNetSleep = nullptr;
+          
+          static void *KbhFindExport(const char *name, const char *decorated)
+          {
+              void *result = Sys_GetProcAddress(g_pEngineModule, name);
+              return result ? result : Sys_GetProcAddress(g_pEngineModule, decorated);
+          }
+          
+          void Sys_SleepUntilNextFrame()
+          {
+              // Match Linux pingboost 3: engine computes the deadline and waits.
+              if (g_KbhFrameSleepTime && g_KbhNetSleep)
+              {
+                  g_KbhNetSleep();
+                  return;
+              }
+          
+              // Same fallback and deadline semantics as the Linux launcher.
+              int usec = g_KbhFrameSleepTime ? g_KbhFrameSleepTime() : -1;
+              if (usec == 0)
+                  return;
+              if (usec < 0)
+                  usec = 1000;
+          
+              static CKbhWindowsFrameWait wait;
+              wait.Wait(usec);
+          }
+          #endif
+          
+          void Sys_InitPingboost()
+          {
+          #ifdef LAUNCHER_FIXES
+              // Resolve again after every in-process engine restart.
+              g_KbhFrameSleepTime = reinterpret_cast<FrameSleepTime_t>(
+                  KbhFindExport("Host_GetFrameSleepTime", "_Host_GetFrameSleepTime"));
+              g_KbhNetSleep = nullptr;
+              char *value = nullptr;
+              if (g_KbhFrameSleepTime && CommandLine()->CheckParm("-pingboost", &value) && value && atoi(value) == 3)
+                  g_KbhNetSleep = reinterpret_cast<KbhNetSleepFn>(
+                      KbhFindExport("NET_Sleep_Timeout", "_NET_Sleep_Timeout"));
+              printf("KBH Frame Pacing: %s\\n", g_KbhFrameSleepTime ?
+                  "engine deadlines + Windows waitable timer" : "legacy engine fallback (1 ms)");
+          #endif
+          }""")
+              edit(p / "engine/net_ws.cpp", '#include "precompiled.h"', '#include "precompiled.h"\n#if defined(_WIN32) && defined(REHLDS_FIXES)\n#include "rehlds/kbh_windows_frame_wait.h"\n#endif')
+              edit(p / "engine/net_ws.cpp", """	struct timeval tv;
+          	tv.tv_sec = 0;
+          	tv.tv_usec = usec; // at most 100 ms
+          
+          	return select(0, NULL, NULL, NULL, &tv);""", """#ifdef _WIN32
+          	// Winsock select cannot wait with all three socket sets empty.
+          	static CKbhWindowsFrameWait wait;
+          	wait.Wait(usec);
+          	return 0;
+          #else
+          	struct timeval tv;
+          	tv.tv_sec = 0;
+          	tv.tv_usec = usec; // at most 100 ms
+          
+          	return select(0, NULL, NULL, NULL, &tv);
+          #endif""")
+          
+          if __name__ == "__main__":
+              if len(sys.argv) != 3:
+                  raise SystemExit("usage: apply_kbh_ports.py <PugMod source> <ReHLDS source>")
+              patch_pug(Path(sys.argv[1]))
+              patch_rehlds(Path(sys.argv[2]))
+              print("KBH LAN flags and Win32 frame pacing patches applied.")
+          '@
+          [System.IO.File]::WriteAllText("$PWD/apply_kbh_ports.py", $patch, [System.Text.UTF8Encoding]::new($false))
+          python apply_kbh_ports.py pug rehlds
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C pug diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C rehlds diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile PugMod Win32
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          msbuild pug/PugMod/PugMod.vcxproj /t:Build /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force publish/pugmod | Out-Null
+          Copy-Item pug/PugMod/Release/pugmod_mm.dll publish/pugmod/
+          @'
+          Stop the existing server first.
+          Back up server/cstrike/addons/pugmod/dlls/pugmod_mm.dll.
+          Copy this pugmod_mm.dll there.
+          Add one line to server/cstrike/addons/pugmod/cfg/adminlist.cfg:
+          pug_add_admin "*" "LAN Players" "mnou"
+          Only active while sv_lan is 1. Existing Steam-ID admins stay unchanged.
+          Full LAN privileges (including RCON, ban, immunity) are optional:
+          pug_add_admin "*" "LAN Players" "abcdefghijklmnopqrstuvy"
+          Use one wildcard line only. Keep the server private.
+          Restart, use meta list, test admin menu and .unpause during a paused match.
+          '@ | Set-Content publish/pugmod/README.txt -Encoding UTF8
+          Get-FileHash publish/pugmod/pugmod_mm.dll -Algorithm SHA256
+
+      - name: Downloadable PugMod
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBH-PugMod-LAN-Win32
+          path: publish/pugmod
+          if-no-files-found: error
+
+      - name: Compile ReHLDS + dedicated launcher Win32
+        shell: pwsh
+        working-directory: rehlds
+        run: |
+          $ErrorActionPreference = 'Stop'
+          msbuild msvc/ReHLDS.sln /t:Build /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:XPDeprecationWarning=false /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ../publish/pacing | Out-Null
+          Copy-Item msvc/Release/hlds.exe ../publish/pacing/hlds-pacing.exe
+          Copy-Item msvc/Release/swds.dll ../publish/pacing/swds.dll
+          Copy-Item msvc/Release/filesystem_stdio.dll ../publish/pacing/filesystem_stdio.dll
+          @'
+          @echo off
+          setlocal
+          title KBH Frame Pacing Test
+          cd /d "%~dp0server" || exit /b 1
+          hlds-pacing.exe -console -game cstrike -port 27015 +ip 0.0.0.0 +localinfo mm_gamedll dlls/mp.dll +maxplayers 14 -pingboost 3 -sys_ticrate 1100 +sys_ticrate 1100 +sv_lan 1 +map de_dust2
+          pause
+          '@ | Set-Content "../publish/pacing/START PACING TEST.cmd" -Encoding ASCII
+          @'
+          Stop the server. Keep this archive separate from the current installation.
+          Back up server/swds.dll and server/filesystem_stdio.dll.
+          Copy hlds-pacing.exe, swds.dll and filesystem_stdio.dll into server.
+          Copy START PACING TEST.cmd next to your existing START SERVER.cmd.
+          Do not replace hlds-m.exe or hlds.exe.
+          Use START PACING TEST.cmd; do not combine this test with -targetfps or sys_ticrate 0.
+          Expect the launcher message KBH Frame Pacing: engine deadlines + Windows waitable timer.
+          Verify version, meta list, sys_ticrate and stats. Test with actual LAN players.
+          If it fails, stop it, restore both DLL backups, and use your existing START SERVER.cmd.
+          The engine frame timing algorithm is unmodified from Linux commit 7ff9388.
+          Windows uses a high resolution waitable timer with a compatibility fallback.
+          '@ | Set-Content ../publish/pacing/README.txt -Encoding UTF8
+          Get-FileHash ../publish/pacing/*.exe, ../publish/pacing/*.dll -Algorithm SHA256
+
+      - name: Downloadable Windows frame pacing test
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBH-ReHLDS-Frame-Pacing-Win32
+          path: publish/pacing
+          if-no-files-found: error
